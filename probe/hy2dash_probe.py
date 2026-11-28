@@ -85,6 +85,12 @@ AUTH_PORT = int(os.environ.get("PROBE_AUTH_PORT", "2095"))
 # 2096 走 TLS；证书直接复用 hysteria 的 Let's Encrypt 证书。
 TLS_CERT = os.environ.get("PROBE_TLS_CERT", "/etc/hysteria/server.crt")
 TLS_KEY = os.environ.get("PROBE_TLS_KEY", "/etc/hysteria/server.key")
+# TLS 握手在 serve_forever 的主线程里完成。若客户端只建 TCP、不发 ClientHello，
+# wrap_socket() 会永久阻塞在 SSL_accept → socket.recv，整个 accept 循环停摆，
+# 表现为进程 active 但所有请求都进不来（2026-11-25 故障）。握手必须带超时，
+# 超时即断开并回到 accept；握手成功后再清除 socket 级超时，交回 Handler 的
+# timeout=10 管理请求处理阶段。
+TLS_HANDSHAKE_TIMEOUT = float(os.environ.get("PROBE_TLS_HANDSHAKE_TIMEOUT", "10"))
 
 # 证书守护：剩余天数低于阈值就跑一次续签命令；文件一变就热重载监听用的上下文。
 # 续签本身仍交给 ACME 客户端（默认 certbot renew，凭据在 /etc/letsencrypt 的插件 ini 里），
@@ -1597,13 +1603,21 @@ class ProbeServer(ThreadingHTTPServer):
         if not self.ssl_context:
             return sock, addr
         try:
-            return self.ssl_context.wrap_socket(sock, server_side=True), addr
+            # 关键：握手在主线程做，必须设超时，否则半开连接（只建 TCP 不发
+            # ClientHello）会让 accept 循环永久卡死。超时后 BaseServer 的
+            # _handle_request_noblock 捕获 OSError 直接 return，不影响下一个请求。
+            sock.settimeout(TLS_HANDSHAKE_TIMEOUT)
+            tls_sock = self.ssl_context.wrap_socket(sock, server_side=True)
         except (ssl.SSLError, OSError):
             try:
                 sock.close()
             except OSError:
                 pass
             raise
+        # 握手成功后清掉 socket 级超时，交还给 Handler.timeout=10 管理请求阶段，
+        # 避免长连接（SSE）被握手超时值误切断。
+        tls_sock.settimeout(None)
+        return tls_sock, addr
 
     def handle_error(self, request, client_address):
         # 扫描器直接对 2096 发明文时 TLS 握手必失败，不写 traceback 刷 journald。
@@ -1633,11 +1647,11 @@ class ProbeServer(ThreadingHTTPServer):
             log_deny(peer, f"closed {peer}: 并发连接已达上限 {MAX_CONNECTIONS}")
             self.close_request(request)
             return
-        try:
-            super().process_request(request, client_address)
-        except Exception:
-            self._slots.release()
-            raise
+        # 槽位统一由 shutdown_request() 释放：成功时工作线程的
+        # process_request_thread finally 会调它，抛异常时 BaseServer 的
+        # _handle_request_noblock 也会调它。这里再 release 会造成
+        # BoundedSemaphore 双重释放（ValueError），连带打断 accept 循环。
+        super().process_request(request, client_address)
 
     def shutdown_request(self, request):
         try:
