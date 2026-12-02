@@ -7,15 +7,19 @@ ipv6: false
 dns:
   enable: true
   listen: 0.0.0.0:53
-  enhanced-mode: redir-host
+  # fake-ip：域名在本地不解析真实 IP，直接分配假 IP 交给代理出口解析，
+  # 从根上避开明文 DNS 投毒。假 IP 段与下方 tun.route-address 对齐。
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter: [ '*.lan', '*.local', '*.arpa', '+.msftconnecttest.com', '+.msftncsi.com' ]
   dns-hijack: [ any:53 ]
-  default-nameserver: [ tls://8.8.8.8, tls://223.5.5.5, tls://1.1.1.1, 114.114.114.114 ]
+  # 只保留加密的上游引导 DNS；明文 114 会被投毒，导致 DoH 域名本身解析到假 IP。
+  default-nameserver: [ tls://223.5.5.5, tls://8.8.8.8, tls://1.1.1.1 ]
+  # 仅使用 DoH；被代理域名走 fake-ip，不经这里解析，故 alidns/doh.pub 的
+  # 污染结果不会外溢到 Google/YouTube 等目标。
   nameserver: [ https://adns.rsesot.cn/dns-query, https://dns.alidns.com/dns-query, https://doh.pub/dns-query ]
-  fallback: [ 8.8.8.8, 114.114.114.114, 1.1.1.1 ]
-  fallback-filter:
-    geoip: true
-    geoip-code: CN
-    domain: [ '+.google.com', '+.facebook.com', '+.youtube.com', '+.github.com', '+.telegram.org' ]
+  # 不设置 fallback / fallback-filter：明文 UDP fallback 会把指定域名强制
+  # 送去被投毒的通道（2026-12-02 订阅 DNS 污染故障根因）。
 skip-auth-prefixes: [ 127.0.0.1/32 ]
 tun:
   enable: true
