@@ -48,7 +48,7 @@ export const HY2_JP_PROXY_NAME = "岩松自建老日哈基米";
 // 第二台「岩松自建老日哈基米」与「负责快」同样只对管理员下发、同属蓝莓自建组。
 // 行内保留占位符，注入后由统一替换流程填充，引号规则与模板保持一致。
 const HY2_PROXY_LINE = `- { name: '${HY2_PROXY_NAME}', type: hysteria2, server: __HY2_SERVER__, port: __HY2_PORT__, ports: __HY2_PORTS__, password: __HY2_PASSWORD__, sni: __PANEL_HOST__, fingerprint: __HY2_FINGERPRINT__, server-cert-fingerprint: __HY2_FINGERPRINT__, obfs: gecko, obfs-password: __HY2_OBFS_PASSWORD__, obfs-min-packet-size: 512, obfs-max-packet-size: 1200, up: "100 Mbps", down: "100 Mbps" }
-  - { name: '${HY2_JP_PROXY_NAME}', type: hysteria2, server: __HY2_JP_SERVER__, port: __HY2_JP_PORT__, ports: __HY2_JP_PORTS__, hop-interval: __HY2_JP_HOP__, password: __HY2_JP_PASSWORD__, sni: __HY2_JP_SNI__, skip-cert-verify: false }`;
+  - { name: '${HY2_JP_PROXY_NAME}', type: hysteria2, server: __HY2_JP_SERVER__, port: __HY2_JP_PORT__, ports: __HY2_JP_PORTS__, hop-interval: __HY2_JP_HOP__, password: __HY2_JP_PASSWORD__, sni: __HY2_JP_SNI__, skip-cert-verify: false, up: "1000 Mbps", down: "1000 Mbps" }`;
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 const IPV6 = /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/;
