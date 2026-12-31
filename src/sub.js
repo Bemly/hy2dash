@@ -7,7 +7,8 @@
 //   - 标量占位符是唯一的动态部分：其中 HY2_PASSWORD 与 REALITY_UUID
 //     按用户取值（每人独立凭证，超限时整体轮换），其余来自 Worker 配置
 //     （server / 证书指纹 / 端口 / SNI / 面板域名 / 边缘订阅）；
-//     另有一个派生占位符 __SERVER_DIRECT_RULES__，由 HY2_SERVER / HY2_JP_SERVER / REALITY_SERVER
+//     另有一个派生占位符 __SERVER_DIRECT_RULES__，由全部节点的 server
+//     （HY2_SERVER / HY2_JP_SERVER / HY2_TW_SERVER / REALITY_SERVER）
 //     拼成「节点自身直连」的 rules 行（见 serverDirectRules）。
 //
 // 用 Text module import，模板不会作为静态资源被公网直接读到。
@@ -18,6 +19,8 @@ const ENV_FIELDS = [
   "HY2_SERVER", "HY2_FINGERPRINT", "HY2_OBFS_PASSWORD",
   "HY2_JP_SERVER", "HY2_JP_PORT", "HY2_JP_PORTS", "HY2_JP_HOP",
   "HY2_JP_PASSWORD", "HY2_JP_SNI",
+  "HY2_TW_SERVER", "HY2_TW_PORT", "HY2_TW_PORTS", "HY2_TW_HOP",
+  "HY2_TW_PASSWORD", "HY2_TW_SNI",
   "REALITY_SERVER", "REALITY_PUBLIC_KEY", "EDGETUNNEL_URL",
   // 端口与 SNI 由部署配置提供，模板里不留固定值
   "HY2_PORT", "HY2_PORTS", "PANEL_HOST", "VLESS_PORT", "VLESS_SNI",
@@ -43,12 +46,14 @@ NEVER_QUOTE.add(HY2_GROUP_PLACEHOLDER);
 
 export const HY2_PROXY_NAME = "负责快，网页浏览用我｜但是水龙头只有十兆，大文件下载用我会断掉哦🔞";
 export const HY2_JP_PROXY_NAME = "岩松自建老日哈基米";
+export const HY2_TW_PROXY_NAME = "巖松自建灣灣動畫瘋";
 
 // 管理员订阅里的 hy2 行（gecko obfs；min/max 用 mihomo 文档示例值 512/1200）。
-// 第二台「岩松自建老日哈基米」与「负责快」同样只对管理员下发、同属蓝莓自建组。
+// 第二台「岩松自建老日哈基米」、第三台「巖松自建灣灣動畫瘋」与「负责快」同样只对管理员下发、同属蓝莓自建组。
 // 行内保留占位符，注入后由统一替换流程填充，引号规则与模板保持一致。
 const HY2_PROXY_LINE = `- { name: '${HY2_PROXY_NAME}', type: hysteria2, server: __HY2_SERVER__, port: __HY2_PORT__, ports: __HY2_PORTS__, password: __HY2_PASSWORD__, sni: __PANEL_HOST__, fingerprint: __HY2_FINGERPRINT__, server-cert-fingerprint: __HY2_FINGERPRINT__, obfs: gecko, obfs-password: __HY2_OBFS_PASSWORD__, obfs-min-packet-size: 512, obfs-max-packet-size: 1200, up: "100 Mbps", down: "100 Mbps" }
-  - { name: '${HY2_JP_PROXY_NAME}', type: hysteria2, server: __HY2_JP_SERVER__, port: __HY2_JP_PORT__, ports: __HY2_JP_PORTS__, hop-interval: __HY2_JP_HOP__, password: __HY2_JP_PASSWORD__, sni: __HY2_JP_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
+  - { name: '${HY2_JP_PROXY_NAME}', type: hysteria2, server: __HY2_JP_SERVER__, port: __HY2_JP_PORT__, ports: __HY2_JP_PORTS__, hop-interval: __HY2_JP_HOP__, password: __HY2_JP_PASSWORD__, sni: __HY2_JP_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }
+  - { name: '${HY2_TW_PROXY_NAME}', type: hysteria2, server: __HY2_TW_SERVER__, port: __HY2_TW_PORT__, ports: __HY2_TW_PORTS__, hop-interval: __HY2_TW_HOP__, password: __HY2_TW_PASSWORD__, sni: __HY2_TW_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 const IPV6 = /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/;
@@ -88,15 +93,15 @@ export function checkSubConfig(env, overrides = {}) {
     const raw = overrides[key] == null || overrides[key] === "" ? env[key] : overrides[key];
     const s = raw == null ? "" : String(raw).trim();
     if (!s || s.startsWith("__")) { missing.push(key); continue; }
-    if (key === "HY2_PORT" || key === "HY2_JP_PORT" || key === "VLESS_PORT") {
+    if (key === "HY2_PORT" || key === "HY2_JP_PORT" || key === "HY2_TW_PORT" || key === "VLESS_PORT") {
       const n = Number(s);
       if (!/^\d{1,5}$/.test(s) || n < 1 || n > 65535) invalid.push(`${key}=${s}`);
-    } else if (key === "HY2_PORTS" || key === "HY2_JP_PORTS") {
+    } else if (key === "HY2_PORTS" || key === "HY2_JP_PORTS" || key === "HY2_TW_PORTS") {
       const m = /^(\d{1,5})-(\d{1,5})$/.exec(s);
       if (!m || +m[1] < 1 || +m[2] > 65535 || +m[1] > +m[2]) invalid.push(`${key}=${s}`);
-    } else if (key === "HY2_JP_HOP") {
+    } else if (key === "HY2_JP_HOP" || key === "HY2_TW_HOP") {
       if (!/^\d+$/.test(s)) invalid.push(`${key}=${s}`);
-    } else if (key === "PANEL_HOST" || key === "VLESS_SNI" || key === "HY2_JP_SNI") {
+    } else if (key === "PANEL_HOST" || key === "VLESS_SNI" || key === "HY2_JP_SNI" || key === "HY2_TW_SNI") {
       if (!/^[A-Za-z0-9.-]+$/.test(s)) invalid.push(`${key}=${s}`);
     } else if (key === "HY2_FINGERPRINT") {
       // 证书 SHA-256 pin，允许带冒号；mihomo 会忽略冒号与大小写
@@ -140,14 +145,14 @@ export function renderSubscription(env, user, overrides = {}) {
   out = out.split("__" + HY2_PROXY_PLACEHOLDER + "__")
     .join(admin ? HY2_PROXY_LINE : "");
   out = out.split("__" + HY2_GROUP_PLACEHOLDER + "__")
-    .join(admin ? `'${HY2_PROXY_NAME}', '${HY2_JP_PROXY_NAME}', ` : "");
+    .join(admin ? `'${HY2_PROXY_NAME}', '${HY2_JP_PROXY_NAME}', '${HY2_TW_PROXY_NAME}', ` : "");
   for (const placeholder of Object.keys(values)) {
     out = out.split("__" + placeholder + "__").join(scalar(values[placeholder], placeholder));
   }
   // 派生规则行（多行注入）：server 缺失已在 checkSubConfig 报错，这里不再判定空值。
-  // 第二台 hy2 的 server 也只给管理员直连，避免普通用户订阅泄露/多出无关规则。
+  // 其余 hy2 的 server 也只给管理员直连，避免普通用户订阅泄露/多出无关规则。
   const directServers = admin
-    ? [env.HY2_SERVER, env.HY2_JP_SERVER, env.REALITY_SERVER]
+    ? [env.HY2_SERVER, env.HY2_JP_SERVER, env.HY2_TW_SERVER, env.REALITY_SERVER]
     : [env.HY2_SERVER, env.REALITY_SERVER];
   out = out.split("__" + SERVER_RULES_PLACEHOLDER + "__").join(serverDirectRules(directServers));
   // 兜底：任何未替换的占位符都不允许下发到客户端，且指名道姓

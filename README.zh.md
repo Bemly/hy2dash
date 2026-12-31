@@ -258,6 +258,7 @@ wrangler deploy
 | `SESSION_SECRET` | 会话 HMAC 签名 + refresh_token 加密 |
 | `HY2_SERVER` / `HY2_FINGERPRINT` | Hysteria 2 节点参数（fingerprint 即证书 pin） |
 | `HY2_JP_SERVER` / `HY2_JP_PORT` / `HY2_JP_PORTS` / `HY2_JP_HOP` / `HY2_JP_PASSWORD` / `HY2_JP_SNI` | 第二台仅管理员的 Hysteria 2 节点「岩松自建老日哈基米」参数（与「负责快」同属蓝莓自建组） |
+| `HY2_TW_SERVER` / `HY2_TW_PORT` / `HY2_TW_PORTS` / `HY2_TW_HOP` / `HY2_TW_PASSWORD` / `HY2_TW_SNI` | 第三台仅管理员的 Hysteria 2 节点「巖松自建灣灣動畫瘋」参数（与「负责快」同属蓝莓自建组） |
 | `REALITY_SERVER` / `REALITY_PUBLIC_KEY` | VLESS REALITY 节点参数 |
 | `EDGETUNNEL_URL` | 第三方 provider 地址 |
 | `ORIGIN_API_BASE` | 橙云 proxied 回源域名（不带端口）：认证代发 + 流量数据回源共用；设备码登录必需 |
