@@ -7,7 +7,7 @@
 //   - 标量占位符是唯一的动态部分：其中 HY2_PASSWORD 与 REALITY_UUID
 //     按用户取值（每人独立凭证，超限时整体轮换），其余来自 Worker 配置
 //     （server / 证书指纹 / 端口 / SNI / 面板域名 / 边缘订阅）；
-//     另有一个派生占位符 __SERVER_DIRECT_RULES__，由 HY2_SERVER / REALITY_SERVER
+//     另有一个派生占位符 __SERVER_DIRECT_RULES__，由 HY2_SERVER / HY2_JP_SERVER / REALITY_SERVER
 //     拼成「节点自身直连」的 rules 行（见 serverDirectRules）。
 //
 // 用 Text module import，模板不会作为静态资源被公网直接读到。
@@ -144,9 +144,12 @@ export function renderSubscription(env, user, overrides = {}) {
   for (const placeholder of Object.keys(values)) {
     out = out.split("__" + placeholder + "__").join(scalar(values[placeholder], placeholder));
   }
-  // 派生规则行（多行注入）：server 缺失已在 checkSubConfig 报错，这里不再判定空值
-  out = out.split("__" + SERVER_RULES_PLACEHOLDER + "__")
-    .join(serverDirectRules([env.HY2_SERVER, env.REALITY_SERVER]));
+  // 派生规则行（多行注入）：server 缺失已在 checkSubConfig 报错，这里不再判定空值。
+  // 第二台 hy2 的 server 也只给管理员直连，避免普通用户订阅泄露/多出无关规则。
+  const directServers = admin
+    ? [env.HY2_SERVER, env.HY2_JP_SERVER, env.REALITY_SERVER]
+    : [env.HY2_SERVER, env.REALITY_SERVER];
+  out = out.split("__" + SERVER_RULES_PLACEHOLDER + "__").join(serverDirectRules(directServers));
   // 兜底：任何未替换的占位符都不允许下发到客户端，且指名道姓
   const leftover = [...new Set(out.match(PLACEHOLDER_RE) || [])];
   if (leftover.length) {
