@@ -281,6 +281,7 @@ Worker first, so the login gate is enforced.
 | --- | --- |
 | `SESSION_SECRET` | HMAC session signing + refresh_token encryption |
 | `HY2_SERVER` / `HY2_FINGERPRINT` | Hysteria 2 node (fingerprint = certificate pin) |
+| `HY2_JP_SERVER` / `HY2_JP_PORT` / `HY2_JP_PORTS` / `HY2_JP_HOP` / `HY2_JP_PASSWORD` / `HY2_JP_SNI` | Admin-only second Hysteria 2 node `岩松自建老日哈基米` (same 蓝莓自建 group as `负责快`) |
 | `REALITY_SERVER` / `REALITY_PUBLIC_KEY` | VLESS REALITY node |
 | `EDGETUNNEL_URL` | third-party provider URL |
 | `ORIGIN_API_BASE` | proxied origin hostname (no port); shared by auth relay and traffic data, required for device-code sign-in |
