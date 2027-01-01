@@ -27,7 +27,6 @@ PROBE_TOKEN 未配置时拒绝启动；本机 127.0.0.1 默认同样拒绝，
 """
 
 import collections
-import base64
 import glob
 import hashlib
 import hmac
@@ -37,15 +36,12 @@ import os
 import re
 import ssl
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 STATS_URL = os.environ.get("HY2_STATS_URL", "http://127.0.0.1:9999").rstrip("/")
@@ -106,22 +102,6 @@ CERT_RENEW_CMD = os.environ.get(
     "CERT_RENEW_CMD", "certbot renew --quiet --no-random-sleep-on-renew").strip()
 CERT_CHECK_SECONDS = int(os.environ.get("CERT_CHECK_SECONDS", str(6 * 3600)))
 CERT_POLL_SECONDS = int(os.environ.get("CERT_POLL_SECONDS", "60"))
-
-# ---- 岩松自建共享 GCP 免费出站额度（/api/gcp-egress）----
-# Worker 的 cron（每 5 分钟节流）回源问一次当月出站用量，订阅节点名拼
-# 「 *已用G/200.00G」。查证动作在本机做：本机能直连 googleapis，Mac 本地不能。
-# 凭据是只读监控服务账号（monitoring.read），JSON 放 GCP_EGRESS_KEY_FILE。
-# 与 ~/Downloads/gcp_egress_check.py 同口径：账单月从太平洋时间 1 日 00:00 起算，
-# 指标 sent_bytes_count 按 3600s 对齐求和（月初两小时内用 60s 防跨月回拉）。
-# 内存缓存 + 失败短缓存：GCP_CHECK_TTL 内直接回缓存，不重复打 Google API。
-GCP_KEY_FILE = os.environ.get("GCP_EGRESS_KEY_FILE", "/root/gcp-egress-reader-key.json")
-GCP_SCOPE = "https://www.googleapis.com/auth/monitoring.read"
-GCP_METRIC = "compute.googleapis.com/instance/network/sent_bytes_count"
-GCP_CHECK_TTL = int(os.environ.get("GCP_EGRESS_TTL_SECONDS", "240"))
-GCP_TIMEOUT = int(os.environ.get("GCP_EGRESS_TIMEOUT_SECONDS", "25"))
-
-GCP_CACHE = {"at": 0.0, "value": None, "error_at": 0.0, "error": ""}
-GCP_LOCK = threading.Lock()
 
 LIVE_TOTAL = 0
 LIVE_BY_IP = {}
@@ -600,126 +580,6 @@ def usage_snapshot():
             "month": USAGE["month"],
             "users": {uid: {"tx": v["tx"], "rx": v["rx"]} for uid, v in USAGE["users"].items()},
         }
-
-
-# ---------------- 岩松自建共享 GCP 出站额度 ----------------
-
-def gcp_b64url(data):
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def gcp_sign_rs256(signing_input, private_key_pem):
-    """openssl 签 RS256；Debian 自带 openssl，不引入 cryptography 依赖。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as kf:
-        kf.write(private_key_pem)
-        key_path = kf.name
-    try:
-        os.chmod(key_path, 0o600)
-        proc = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-sign", key_path],
-            input=signing_input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
-        )
-        return proc.stdout
-    finally:
-        try:
-            os.remove(key_path)
-        except OSError:
-            pass
-
-
-def gcp_access_token(key_data):
-    """JWT bearer 换 access_token（服务账号，monitoring.read 只读）。"""
-    now = int(time.time())
-    token_uri = key_data.get("token_uri", "https://oauth2.googleapis.com/token")
-    header = {"alg": "RS256", "typ": "JWT"}
-    claim = {"iss": key_data["client_email"], "scope": GCP_SCOPE,
-             "aud": token_uri, "iat": now, "exp": now + 3600}
-    signing_input = (
-        f"{gcp_b64url(json.dumps(header, separators=(',', ':')).encode('utf-8'))}."
-        f"{gcp_b64url(json.dumps(claim, separators=(',', ':')).encode('utf-8'))}"
-    ).encode("ascii")
-    signature = gcp_sign_rs256(signing_input, key_data["private_key"])
-    assertion = f"{signing_input.decode('ascii')}.{gcp_b64url(signature)}"
-    body = urllib.parse.urlencode(
-        {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": assertion}
-    ).encode("utf-8")
-    req = urllib.request.Request(token_uri, data=body,
-                                 headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=GCP_TIMEOUT) as resp:
-        return json.loads(resp.read().decode("utf-8"))["access_token"]
-
-
-def gcp_billing_month_start_utc(now_utc):
-    """账单月起点：太平洋时间当月 1 日 00:00（自动处理 PST/PDT）。"""
-    from zoneinfo import ZoneInfo
-    pt_now = now_utc.astimezone(ZoneInfo("America/Los_Angeles"))
-    month_start_pt = pt_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return month_start_pt.astimezone(timezone.utc)
-
-
-def gcp_egress_bytes():
-    """当月 sent_bytes_count 总和（字节）。与本地脚本同口径，纯标准库实现。"""
-    key_path = Path(GCP_KEY_FILE)
-    if not key_path.is_file():
-        raise FileNotFoundError(f"GCP 只读密钥不存在：{key_path}")
-    key_data = json.loads(key_path.read_text(encoding="utf-8"))
-    project_id = key_data["project_id"]
-
-    token = gcp_access_token(key_data)
-    now_utc = datetime.now(timezone.utc)
-    start_utc = gcp_billing_month_start_utc(now_utc)
-    elapsed = (now_utc - start_utc).total_seconds()
-    align = "60s" if elapsed < 7200 else "3600s"   # 跨月首两小时用 60s，防回拉上月
-    total = 0.0
-    page_token = None
-    while True:
-        params = {
-            "filter": f'metric.type="{GCP_METRIC}"',
-            "interval.startTime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "interval.endTime": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "aggregation.alignmentPeriod": align,
-            "aggregation.perSeriesAligner": "ALIGN_SUM",
-            "aggregation.crossSeriesReducer": "REDUCE_SUM",
-        }
-        if page_token:
-            params["pageToken"] = page_token
-        url = (f"https://monitoring.googleapis.com/v3/projects/{project_id}/timeSeries?"
-               + urllib.parse.urlencode(params))
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=GCP_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        for ts in data.get("timeSeries", []):
-            for pt in ts.get("points", []):
-                v = pt.get("value", {})
-                total += float(v.get("int64Value", v.get("doubleValue", 0)))
-        page_token = data.get("nextPageToken")
-        if not page_token:
-            break
-    return total
-
-
-def gcp_egress_snapshot():
-    """带 TTL 缓存的用量查询；失败短缓存 60s，避免 Worker 每轮重试都打满 Google API。"""
-    now = time.time()
-    with GCP_LOCK:
-        if GCP_CACHE["value"] is not None and now - GCP_CACHE["at"] < GCP_CHECK_TTL:
-            return GCP_CACHE["value"]
-        if GCP_CACHE["error_at"] and now - GCP_CACHE["error_at"] < 60:
-            raise RuntimeError(GCP_CACHE["error"])
-    try:
-        total = gcp_egress_bytes()
-    except Exception as e:
-        with GCP_LOCK:
-            GCP_CACHE["error_at"] = now
-            GCP_CACHE["error"] = f"{type(e).__name__}: {e}"
-        raise
-    out = {"bytes": int(total), "computed_at": datetime.now(timezone.utc).isoformat()}
-    with GCP_LOCK:
-        GCP_CACHE["at"] = now
-        GCP_CACHE["value"] = out
-        GCP_CACHE["error_at"] = 0.0
-        GCP_CACHE["error"] = ""
-    return out
 
 
 def relay_call(op, supplied_headers, body):
@@ -1686,11 +1546,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"users_tx": tx, "users_rx": rx, "device": None})
             if p == "/api/quota/usage":
                 return self.send_json(usage_snapshot())
-            if p == "/api/gcp-egress":
-                try:
-                    return self.send_json(gcp_egress_snapshot())
-                except Exception as e:
-                    return self.send_json({"error": f"{type(e).__name__}: {e}"}, 502)
             if p == "/api/domains":
                 uid = (q.get("uid") or "").strip()
                 if not uid:

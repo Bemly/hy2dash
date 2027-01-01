@@ -12,6 +12,7 @@
 import {
   allUsers, putUser, monthKey, newCredentials, isAdminUser,
 } from "./store.js";
+import { gcpEgressBytes } from "./gcp.js";
 
 const GB = 1024 * 1024 * 1024;
 // 证书指纹的检查间隔（见 enforceQuotas）：一小时。
@@ -132,28 +133,11 @@ export async function syncCertFp(env) {
 
 // ---- 岩松自建（JP/TW/US）共享 GCP 200G 免费出站额度 ----
 //
-// 本机（Mac）直连不了 googleapis，查询动作放在源站：探针侧能出国际网，
-// Worker 的 cron 每轮先看 KV 时间戳，满 5 分钟才让源站查一次 Cloud Monitoring
+// Worker 在 Cloudflare 边缘直连 Google API（WebCrypto RS256 签 JWT），
+// 不绕源站探针。cron 每轮先看 KV 时间戳，满 5 分钟才查一次 Cloud Monitoring
 // （sent_bytes_count 按账单月太平洋时间起算，与 ~/Downloads/gcp_egress_check.py 同口径），
-// 结果写 KV「cfg:gcp_egress」。订阅渲染只读 KV，不在请求路径里挂外网调用。
+// 结果写 KV「cfg:gcp_egress」；订阅渲染只读 KV，不在请求路径里挂外网调用。
 let gcpWarnAt = 0;
-
-function gcpMonthStartUtc(nowUtc) {
-  const pt = new Date(nowUtc.toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
-  // toLocaleString 解析丢失毫秒无所谓，账单月从整点开始
-  const monthStartPtLocal = new Date(pt.getFullYear(), pt.getMonth(), 1);
-  // 太平洋当地 1 日 00:00 -> UTC：直接用时区偏移反推
-  const offsetMs = pt.getTime() - nowUtc.getTime();
-  return new Date(monthStartPtLocal.getTime() - offsetMs);
-}
-
-// 源站返回 { bytes, computed_at }；失败时静默跳过（订阅只是不带用量后缀）。
-async function fetchGcpEgressViaOrigin(env) {
-  const info = await originJson(env, "/api/gcp-egress");
-  const bytes = Number(info && info.bytes);
-  if (!Number.isFinite(bytes) || bytes < 0) throw new Error("探针返回的用量非法：" + JSON.stringify(info).slice(0, 160));
-  return bytes;
-}
 
 export async function syncGcpEgress(env) {
   const nowMs = Date.now();
@@ -162,7 +146,7 @@ export async function syncGcpEgress(env) {
   await env.USERS.put("cfg:gcp_egress_ts", String(nowMs));
   let bytes;
   try {
-    bytes = await fetchGcpEgressViaOrigin(env);
+    bytes = await gcpEgressBytes(env);
   } catch (e) {
     if (nowMs - gcpWarnAt > 600000) {
       gcpWarnAt = nowMs;
