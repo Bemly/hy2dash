@@ -321,11 +321,10 @@ Xray SSH 同步、Hostker 统计等 Go 时代能力不在两侧重实现，完�
 
 **岩松自建共享 GCP 额度（节点名后缀）**：岩松三台（JP/TW/US）跑在同一个 GCP 账号上，
 共享每月 200G 免费出站。Worker cron（`src/quota.js` 的 `syncGcpEgress`，KV 时间戳节流，
-5 分钟一次）回源探针 `GET /api/gcp-egress`；探针用只读服务账号
-（`GCP_EGRESS_KEY_FILE`，默认 `/root/gcp-egress-reader-key.json`，`monitoring.read` 权限）
-查 Cloud Monitoring `sent_bytes_count` 当月总和（账单月按太平洋时间 1 日 00:00 起算，
-探针侧缓存 4 分钟，失败短缓存 60 秒），结果写 KV `cfg:gcp_egress`。订阅渲染把
-` *已用G/200.00G` 拼进三台岩松的节点名（保留两位小数，GB=10^9 字节口径）；
+5 分钟一次）用 `src/gcp.js` 直连 Google API：只读服务账号密钥放 Secret `GCP_EGRESS_KEY_JSON`，
+WebCrypto RS256 签 JWT 换 `monitoring.read` token，查 Cloud Monitoring `sent_bytes_count`
+当月总和（账单月按太平洋时间 1 日 00:00 起算），结果写 KV `cfg:gcp_egress`。
+订阅渲染把 ` *已用G/200.00G` 拼进三台岩松的节点名（保留两位小数，GB=10^9 字节口径）；
 KV 没有数据时照常渲染，只是不带后缀。组内引用不带后缀，名字漂移不会导致 mihomo 加载失败。
 
 ## 证书续签（DNS-01，Hostker PowerDNS）
