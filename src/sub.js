@@ -62,7 +62,7 @@ export const GCP_EGRESS_NODES = [
 ];
 export const GCP_EGRESS_TOTAL_GB = "200.00";
 
-function gcpSuffix(overrides, server) {
+function gcpSuffix(overrides) {
   const raw = overrides && overrides.GCP_EGRESS_KV ? overrides.GCP_EGRESS_KV : null;
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
@@ -72,12 +72,17 @@ function gcpSuffix(overrides, server) {
   return ` ${gb.toFixed(2)}G/${GCP_EGRESS_TOTAL_GB}G`;
 }
 
+// 节点名的唯一构造入口：proxy 行与 proxy-group 引用共用，保证逐字一致
+//（mihomo 加载时组引用必须命中 proxies 里的确切名字，否则报 not found）。
+function gcpNodeName(overrides, node) {
+  return `${node.name}${gcpSuffix(overrides)}`;
+}
+
 // 岩松三台的 proxy 行：结构与「负责快」一致，节点名尾部拼上共享 GCP 额度的用量。
 // 占位符在行里保留，由统一替换流程填充；任何一台 server 缺失都会在
 // checkSubConfig 报错（ENV_FIELDS 里已列出），这里不再重复判定。
 function gcpSuffixLine(overrides, node) {
-  const server = overrides[node.env] == null || overrides[node.env] === "" ? "" : overrides[node.env];
-  return `  - { name: '${node.name}${gcpSuffix(overrides, server)}', type: hysteria2, server: __${node.env}__, port: __${node.env.replace("_SERVER", "_PORT")}__, ports: __${node.env.replace("_SERVER", "_PORTS")}__, hop-interval: __${node.env.replace("_SERVER", "_HOP")}__, password: __${node.env.replace("_SERVER", "_PASSWORD")}__, sni: __${node.env.replace("_SERVER", "_SNI")}__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
+  return `  - { name: '${gcpNodeName(overrides, node)}', type: hysteria2, server: __${node.env}__, port: __${node.env.replace("_SERVER", "_PORT")}__, ports: __${node.env.replace("_SERVER", "_PORTS")}__, hop-interval: __${node.env.replace("_SERVER", "_HOP")}__, password: __${node.env.replace("_SERVER", "_PASSWORD")}__, sni: __${node.env.replace("_SERVER", "_SNI")}__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
 }
 
 // 管理员订阅里的 hy2 行（gecko obfs；min/max 用 mihomo 文档示例值 512/1200）。
@@ -182,8 +187,9 @@ export function renderSubscription(env, user, overrides = {}) {
     .join(admin ? HY2_PROXY_LINE : "");
   out = out.split("__HY2_PROXY_LINES_ADMIN__")
     .join(admin ? GCP_EGRESS_NODES.map((n) => gcpSuffixLine(values, n)).join("\n") : "");
+  const gcpGroupRefs = GCP_EGRESS_NODES.map((n) => `'${gcpNodeName(values, n)}', `).join("");
   out = out.split("__" + HY2_GROUP_PLACEHOLDER + "__")
-    .join(admin ? `'${HY2_PROXY_NAME}', '${HY2_JP_PROXY_NAME}', '${HY2_TW_PROXY_NAME}', '${HY2_US_PROXY_NAME}', ` : "");
+    .join(admin ? `'${HY2_PROXY_NAME}', ${gcpGroupRefs}` : "");
   for (const placeholder of Object.keys(values)) {
     out = out.split("__" + placeholder + "__").join(scalar(values[placeholder], placeholder));
   }

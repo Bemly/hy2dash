@@ -325,7 +325,7 @@ Xray SSH 同步、Hostker 统计等 Go 时代能力不在两侧重实现，完�
 WebCrypto RS256 签 JWT 换 `monitoring.read` token，查 Cloud Monitoring `sent_bytes_count`
 当月总和（账单月按太平洋时间 1 日 00:00 起算），结果写 KV `cfg:gcp_egress`。
 订阅渲染把 ` *已用G/200.00G` 拼进三台岩松的节点名（保留两位小数，GB=10^9 字节口径）；
-KV 没有数据时照常渲染，只是不带后缀。组内引用不带后缀，名字漂移不会导致 mihomo 加载失败。
+KV 没有数据时照常渲染，只是不带后缀。proxy 行与蓝莓自建组的引用共用同一名字构造函数，逐字一致，避免 mihomo 报 not found。
 
 ## 证书续签（DNS-01，Hostker PowerDNS）
 

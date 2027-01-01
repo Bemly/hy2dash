@@ -365,8 +365,8 @@ APIs directly via `src/gcp.js`: the read-only service account key lives in the
 Cloud Monitoring's `sent_bytes_count` is summed for the billing month (Pacific-time month
 start). The result is stored in KV `cfg:gcp_egress`. Subscription rendering appends
 ` *usedG/200.00G` (two decimals, GB = 10^9 bytes) to each 岩松 node name; when the KV value
-is missing the subscription renders normally without the suffix. Group references stay
-suffix-free, so name drift cannot break mihomo.
+is missing the subscription renders normally without the suffix. Proxy lines and 蓝莓自建 group references share one name builder so they always match
+exactly, avoiding mihomo "not found" errors.
 
 ## Certificate renewal (DNS-01 via Hostker PowerDNS)
 
