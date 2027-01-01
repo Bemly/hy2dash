@@ -69,7 +69,7 @@ function gcpSuffix(overrides, server) {
   if (!data || typeof data !== "object") return "";
   const gb = Number(data.used_gb);
   if (!Number.isFinite(gb) || gb < 0) return "";
-  return ` *${gb.toFixed(2)}G/${GCP_EGRESS_TOTAL_GB}G`;
+  return ` ${gb.toFixed(2)}G/${GCP_EGRESS_TOTAL_GB}G`;
 }
 
 // 岩松三台的 proxy 行：结构与「负责快」一致，节点名尾部拼上共享 GCP 额度的用量。
