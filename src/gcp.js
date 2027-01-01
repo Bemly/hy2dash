@@ -88,9 +88,11 @@ export async function gcpEgressBytes(env) {
 
   const token = await accessToken(keyData);
   const nowUtc = new Date();
+  // 查完整的「账单月起点 -> 现在」区间，用 86400s 对齐保证整月覆盖：
+  // Cloud Monitoring 对 3600s 对齐在长区间上只返回最近若干桶（实测 3 个小时桶，
+  // 直接把它们相加会漏掉本月早些时候的流量，数字反而随时间下降）。
   const startUtc = billingMonthStartUtc(nowUtc);
-  const elapsedSec = (nowUtc.getTime() - startUtc.getTime()) / 1000;
-  const align = elapsedSec < 7200 ? "60s" : "3600s"; // 跨月首两小时用 60s，防回拉上月
+  const align = "86400s";
 
   const base = `https://monitoring.googleapis.com/v3/projects/${projectId}/timeSeries`;
   let total = 0;
