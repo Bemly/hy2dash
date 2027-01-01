@@ -51,14 +51,42 @@ export const HY2_JP_PROXY_NAME = "岩松自建老日哈基米";
 export const HY2_TW_PROXY_NAME = "巖松自建灣灣動畫瘋";
 export const HY2_US_PROXY_NAME = "岩松自建MAGA节点";
 
+// 岩松自建三台机（JP/TW/US）共享同一个 GCP 账号的 200G 免费出站额度。
+// cron（见 quota.js 的 GCP_EGRESS 段）每 5 分钟查一次 Cloud Monitoring，
+// 用量写进 KV「cfg:gcp_egress」；渲染订阅时把「已用G/200.00G」拼进节点名。
+// KV 读不到时退回不显示（和证书指纹的降级思路一致，订阅照常可用）。
+export const GCP_EGRESS_NODES = [
+  { env: "HY2_JP_SERVER", name: HY2_JP_PROXY_NAME },
+  { env: "HY2_TW_SERVER", name: HY2_TW_PROXY_NAME },
+  { env: "HY2_US_SERVER", name: HY2_US_PROXY_NAME },
+];
+export const GCP_EGRESS_TOTAL_GB = "200.00";
+
+function gcpSuffix(overrides, server) {
+  const raw = overrides && overrides.GCP_EGRESS_KV ? overrides.GCP_EGRESS_KV : null;
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+  if (!data || typeof data !== "object") return "";
+  const gb = Number(data.used_gb);
+  if (!Number.isFinite(gb) || gb < 0) return "";
+  return ` *${gb.toFixed(2)}G/${GCP_EGRESS_TOTAL_GB}G`;
+}
+
+// 岩松三台的 proxy 行：结构与「负责快」一致，节点名尾部拼上共享 GCP 额度的用量。
+// 占位符在行里保留，由统一替换流程填充；任何一台 server 缺失都会在
+// checkSubConfig 报错（ENV_FIELDS 里已列出），这里不再重复判定。
+function gcpSuffixLine(overrides, node) {
+  const server = overrides[node.env] == null || overrides[node.env] === "" ? "" : overrides[node.env];
+  return `  - { name: '${node.name}${gcpSuffix(overrides, server)}', type: hysteria2, server: __${node.env}__, port: __${node.env.replace("_SERVER", "_PORT")}__, ports: __${node.env.replace("_SERVER", "_PORTS")}__, hop-interval: __${node.env.replace("_SERVER", "_HOP")}__, password: __${node.env.replace("_SERVER", "_PASSWORD")}__, sni: __${node.env.replace("_SERVER", "_SNI")}__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
+}
+
 // 管理员订阅里的 hy2 行（gecko obfs；min/max 用 mihomo 文档示例值 512/1200）。
 // 第二台「岩松自建老日哈基米」、第三台「巖松自建灣灣動畫瘋」、第四台「岩松自建MAGA节点」
-// 与「负责快」同样只对管理员下发、同属蓝莓自建组。
+// 与「负责快」同样只对管理员下发、同属蓝莓自建组。三台岩松共享 GCP 200G 免费额度，
+// 节点名后缀由 gcpSuffixLine 渲染时按 KV 用量动态拼（见下方 renderSubscription）。
 // 行内保留占位符，注入后由统一替换流程填充，引号规则与模板保持一致。
 const HY2_PROXY_LINE = `- { name: '${HY2_PROXY_NAME}', type: hysteria2, server: __HY2_SERVER__, port: __HY2_PORT__, ports: __HY2_PORTS__, password: __HY2_PASSWORD__, sni: __PANEL_HOST__, fingerprint: __HY2_FINGERPRINT__, server-cert-fingerprint: __HY2_FINGERPRINT__, obfs: gecko, obfs-password: __HY2_OBFS_PASSWORD__, obfs-min-packet-size: 512, obfs-max-packet-size: 1200, up: "100 Mbps", down: "100 Mbps" }
-  - { name: '${HY2_JP_PROXY_NAME}', type: hysteria2, server: __HY2_JP_SERVER__, port: __HY2_JP_PORT__, ports: __HY2_JP_PORTS__, hop-interval: __HY2_JP_HOP__, password: __HY2_JP_PASSWORD__, sni: __HY2_JP_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }
-  - { name: '${HY2_TW_PROXY_NAME}', type: hysteria2, server: __HY2_TW_SERVER__, port: __HY2_TW_PORT__, ports: __HY2_TW_PORTS__, hop-interval: __HY2_TW_HOP__, password: __HY2_TW_PASSWORD__, sni: __HY2_TW_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }
-  - { name: '${HY2_US_PROXY_NAME}', type: hysteria2, server: __HY2_US_SERVER__, port: __HY2_US_PORT__, ports: __HY2_US_PORTS__, hop-interval: __HY2_US_HOP__, password: __HY2_US_PASSWORD__, sni: __HY2_US_SNI__, skip-cert-verify: false, up: "100 Mbps", down: "100 Mbps" }`;
+__HY2_PROXY_LINES_ADMIN__`;
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 const IPV6 = /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/;
@@ -138,6 +166,8 @@ export function renderSubscription(env, user, overrides = {}) {
   const values = {
     HY2_PASSWORD: user.hy2_pass,
     REALITY_UUID: user.vless_uuid,
+    // GCP_EGRESS_KV 只作节点名后缀用，不进 ENV_FIELDS（缺失时静默不显示）
+    GCP_EGRESS_KV: overrides.GCP_EGRESS_KV == null ? "" : overrides.GCP_EGRESS_KV,
   };
   for (const placeholder of ENV_FIELDS) {
     const o = overrides[placeholder];
@@ -145,10 +175,13 @@ export function renderSubscription(env, user, overrides = {}) {
   }
 
   let out = SUB_TEMPLATE;
-  // 身份相关片段先注入（片段内仍含占位符，随后统一替换）
+  // 身份相关片段先注入（片段内仍含占位符，随后统一替换）。
+  // 岩松三台带 GCP 用量后缀的行按当前 env 现场拼出来，再走统一占位符替换。
   const admin = isAdmin;
   out = out.split("__" + HY2_PROXY_PLACEHOLDER + "__")
     .join(admin ? HY2_PROXY_LINE : "");
+  out = out.split("__HY2_PROXY_LINES_ADMIN__")
+    .join(admin ? GCP_EGRESS_NODES.map((n) => gcpSuffixLine(values, n)).join("\n") : "");
   out = out.split("__" + HY2_GROUP_PLACEHOLDER + "__")
     .join(admin ? `'${HY2_PROXY_NAME}', '${HY2_JP_PROXY_NAME}', '${HY2_TW_PROXY_NAME}', '${HY2_US_PROXY_NAME}', ` : "");
   for (const placeholder of Object.keys(values)) {

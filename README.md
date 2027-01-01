@@ -357,6 +357,17 @@ Xray SSH sync, Hostker stats and other Go-era capabilities are not reimplemented
 side; their full code stays on `archive/steam-host`. Probe deployment, API contracts and
 access control are documented in `probe/README.md`.
 
+**Shared GCP free egress for the 岩松 nodes (name suffix).** The three 岩松 nodes (JP/TW/US)
+run on one GCP account and share its 200G monthly free egress. The Worker cron
+(`syncGcpEgress` in `src/quota.js`, throttled by a KV timestamp, every 5 minutes) asks the
+probe `GET /api/gcp-egress`; the probe queries Cloud Monitoring's `sent_bytes_count` for the
+billing month (Pacific-time month start) with a read-only service account
+(`GCP_EGRESS_KEY_FILE`, default `/root/gcp-egress-reader-key.json`, `monitoring.read` scope;
+4-minute probe-side cache, 60-second error cache) and the Worker stores the result in KV
+`cfg:gcp_egress`. Subscription rendering appends ` *usedG/200.00G` (two decimals, GB = 10^9
+bytes) to each 岩松 node name; when the KV value is missing the subscription renders normally
+without the suffix. Group references stay suffix-free, so name drift cannot break mihomo.
+
 ## Certificate renewal (DNS-01 via Hostker PowerDNS)
 
 Port 443 serves xray REALITY and port 80 is not available for HTTP-01, so the certificate is

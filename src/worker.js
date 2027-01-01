@@ -152,7 +152,11 @@ async function serveSub(ctx, token) {
     // 不再依赖人工更新 secret；KV 还没同步过时才落回 secret 的引导值。
     const syncedFp = await env.USERS.get("cfg:cert_fp");
     const over = syncedFp ? { HY2_FINGERPRINT: syncedFp } : {};
-    yml = renderSubscription(env, u, over);
+    // 岩松三台的 GCP 共享额度用量（cron 每 5 分钟同步进 KV）：节点名后缀
+    // 「 *已用G/200.00G」的数据源；KV 没有就正常渲染，只是不带后缀。
+    const gcpRaw = await env.USERS.get("cfg:gcp_egress");
+    const overGcp = gcpRaw ? { GCP_EGRESS_KV: gcpRaw } : {};
+    yml = renderSubscription(env, u, { ...over, ...overGcp });
   }
   catch (e) {
     // 配置类失败必须留下可查的痕迹：以前这里只回一句常量，缺哪个字段无处可查。

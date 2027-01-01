@@ -43,6 +43,11 @@ dns.alidns.com
 docs.hostker.net
 doh.pub
 example.com
+googleapis.com
+oauth2.googleapis.com
+monitoring.googleapis.com
+compute.googleapis.com
+www.googleapis.com
 pdns.example.com
 github.com
 img.shields.io

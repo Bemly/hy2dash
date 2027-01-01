@@ -16,6 +16,10 @@ import {
 const GB = 1024 * 1024 * 1024;
 // 证书指纹的检查间隔（见 enforceQuotas）：一小时。
 const CERT_CHECK_MS = 3600 * 1000;
+// 岩松三台共享的 GCP 免费出站额度：用量查证间隔（见 syncGcpEgress）：5 分钟。
+// 订阅节点名里显示「已用G/200.00G」，额度耗尽前给管理员留出降速/停用的时间。
+const GCP_CHECK_MS = 5 * 60 * 1000;
+const GCP_TOTAL_GB = 200.0;
 
 // attachUsage 的失败提示节流：同一 isolate 内 60 秒最多一条
 let usageWarnAt = 0;
@@ -126,6 +130,55 @@ export async function syncCertFp(env) {
     + (info.not_after_text ? "，到期 " + info.not_after_text : ""));
 }
 
+// ---- 岩松自建（JP/TW/US）共享 GCP 200G 免费出站额度 ----
+//
+// 本机（Mac）直连不了 googleapis，查询动作放在源站：探针侧能出国际网，
+// Worker 的 cron 每轮先看 KV 时间戳，满 5 分钟才让源站查一次 Cloud Monitoring
+// （sent_bytes_count 按账单月太平洋时间起算，与 ~/Downloads/gcp_egress_check.py 同口径），
+// 结果写 KV「cfg:gcp_egress」。订阅渲染只读 KV，不在请求路径里挂外网调用。
+let gcpWarnAt = 0;
+
+function gcpMonthStartUtc(nowUtc) {
+  const pt = new Date(nowUtc.toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
+  // toLocaleString 解析丢失毫秒无所谓，账单月从整点开始
+  const monthStartPtLocal = new Date(pt.getFullYear(), pt.getMonth(), 1);
+  // 太平洋当地 1 日 00:00 -> UTC：直接用时区偏移反推
+  const offsetMs = pt.getTime() - nowUtc.getTime();
+  return new Date(monthStartPtLocal.getTime() - offsetMs);
+}
+
+// 源站返回 { bytes, computed_at }；失败时静默跳过（订阅只是不带用量后缀）。
+async function fetchGcpEgressViaOrigin(env) {
+  const info = await originJson(env, "/api/gcp-egress");
+  const bytes = Number(info && info.bytes);
+  if (!Number.isFinite(bytes) || bytes < 0) throw new Error("探针返回的用量非法：" + JSON.stringify(info).slice(0, 160));
+  return bytes;
+}
+
+export async function syncGcpEgress(env) {
+  const nowMs = Date.now();
+  const last = Number(await env.USERS.get("cfg:gcp_egress_ts")) || 0;
+  if (nowMs - last < GCP_CHECK_MS) return;
+  await env.USERS.put("cfg:gcp_egress_ts", String(nowMs));
+  let bytes;
+  try {
+    bytes = await fetchGcpEgressViaOrigin(env);
+  } catch (e) {
+    if (nowMs - gcpWarnAt > 600000) {
+      gcpWarnAt = nowMs;
+      console.warn("[gcp] 出站用量同步跳过：" + (e.message || e));
+    }
+    return;
+  }
+  const usedGB = bytes / (1000 ** 3);
+  await env.USERS.put("cfg:gcp_egress", JSON.stringify({
+    used_gb: Math.round(usedGB * 100) / 100,
+    bytes,
+    computed_at: new Date(nowMs).toISOString(),
+  }));
+  console.log("[gcp] 出站用量 " + usedGB.toFixed(2) + " GB / " + GCP_TOTAL_GB.toFixed(2) + " GB");
+}
+
 export async function enforceQuotas(env) {
   const { month, list, changed: rolled } = await rolloverMonth(env);
   // 证书 60~90 天才换一次，没必要每轮 cron 都回源问。用 KV 记上次检查时间，
@@ -136,6 +189,8 @@ export async function enforceQuotas(env) {
     await syncCertFp(env);
     await env.USERS.put("cfg:cert_ts", String(nowMs));
   }
+  // GCP 免费额度用量：5 分钟一次（内部自带节流），失败静默不影响限额判定。
+  try { await syncGcpEgress(env); } catch (e) { console.warn("[gcp] " + (e.message || e)); }
 
   let usage;
   try {
