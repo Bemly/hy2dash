@@ -88,38 +88,46 @@ export async function gcpEgressBytes(env) {
 
   const token = await accessToken(keyData);
   const nowUtc = new Date();
-  // 查完整的「账单月起点 -> 现在」区间，用 86400s 对齐保证整月覆盖：
-  // Cloud Monitoring 对 3600s 对齐在长区间上只返回最近若干桶（实测 3 个小时桶，
-  // 直接把它们相加会漏掉本月早些时候的流量，数字反而随时间下降）。
   const startUtc = billingMonthStartUtc(nowUtc);
-  const align = "86400s";
-
   const base = `https://monitoring.googleapis.com/v3/projects/${projectId}/timeSeries`;
-  let total = 0;
-  let pageToken = null;
-  do {
-    const params = new URLSearchParams({
-      filter: `metric.type="${METRIC}"`,
-      "interval.startTime": startUtc.toISOString().replace(/\.\d{3}Z$/, "Z"),
-      "interval.endTime": nowUtc.toISOString().replace(/\.\d{3}Z$/, "Z"),
-      "aggregation.alignmentPeriod": align,
-      "aggregation.perSeriesAligner": "ALIGN_SUM",
-      "aggregation.crossSeriesReducer": "REDUCE_SUM",
-    });
-    if (pageToken) params.set("pageToken", pageToken);
-    const res = await fetch(`${base}?${params}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error("Cloud Monitoring HTTP " + res.status + ": " + (await res.text()).slice(0, 200));
-    const data = await res.json();
-    for (const ts of data.timeSeries || []) {
-      for (const pt of ts.points || []) {
-        const v = pt.value || {};
-        total += Number(v.int64Value != null ? v.int64Value : (v.doubleValue || 0));
+
+  // 按整点小时对齐分段求和（与 ~/Downloads/gcp_egress_check.py 口径一致）：
+  // 用 86400s 对齐会把 UTC 滚动 24h 的上个月流量算进来；用 3600s 对齐但
+  // 不落到整点边界时，Cloud Monitoring 会只返回最近几个桶、漏掉月初小时。
+  // 因此：整月起点 -> 当前整点 用 3600s（桶边界正好落在整点），
+  // 当前整点 -> now 用 60s 补上不足一小时的尾巴，两段相加。
+  const hourEnd = new Date(nowUtc);
+  hourEnd.setUTCMinutes(0, 0, 0);
+  const sumWindow = async (from, to, align) => {
+    let total = 0;
+    let pageToken = null;
+    do {
+      const params = new URLSearchParams({
+        filter: `metric.type="${METRIC}"`,
+        "interval.startTime": from.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        "interval.endTime": to.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        "aggregation.alignmentPeriod": align,
+        "aggregation.perSeriesAligner": "ALIGN_SUM",
+        "aggregation.crossSeriesReducer": "REDUCE_SUM",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+      const res = await fetch(`${base}?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error("Cloud Monitoring HTTP " + res.status + ": " + (await res.text()).slice(0, 200));
+      const data = await res.json();
+      for (const ts of data.timeSeries || []) {
+        for (const pt of ts.points || []) {
+          const v = pt.value || {};
+          total += Number(v.int64Value != null ? v.int64Value : (v.doubleValue || 0));
+        }
       }
-    }
-    pageToken = data.nextPageToken || null;
-  } while (pageToken);
+      pageToken = data.nextPageToken || null;
+    } while (pageToken);
+    return total;
+  };
+  let total = await sumWindow(startUtc, hourEnd, "3600s");
+  if (hourEnd.getTime() < nowUtc.getTime()) total += await sumWindow(hourEnd, nowUtc, "60s");
   return total;
 }
